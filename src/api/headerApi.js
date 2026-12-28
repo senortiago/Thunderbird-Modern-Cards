@@ -1903,7 +1903,21 @@ function installModernCardsEnhancements(window) {
         let useSmartDate = false;
         try {
           const primaryType = this._sort?.[0]?.[0];
-          if (
+          // A folder the user set to View > Sort > Threaded keeps its threads.
+          // The smart date column is only attached to grouped views, so a
+          // threaded view still sorted by it falls back to the plain date.
+          if (this.showThreaded) {
+            const customCol = this._sort?.[0]?.[2];
+            if (
+              primaryType === Ci.nsMsgViewSortType.byCustom &&
+              (!customCol || customCol === "smartDateCol")
+            ) {
+              this._sort[0] = [
+                Ci.nsMsgViewSortType.byDate,
+                this._sort[0][1] ?? Ci.nsMsgViewSortOrder.descending,
+              ];
+            }
+          } else if (
             this.showGroupedBySort ||
             primaryType === Ci.nsMsgViewSortType.byDate ||
             primaryType === Ci.nsMsgViewSortType.byCustom
@@ -2047,7 +2061,12 @@ function installModernCardsEnhancements(window) {
   // recreate it cleanly through DBViewWrapper so associateView() re-runs OnNewSearch().
   try {
     const vw = window.gViewWrapper;
-    if (vw && vw.dbView && !vw.dbView.__smartDateCreated) {
+    if (
+      vw &&
+      vw.dbView &&
+      !vw.dbView.__smartDateCreated &&
+      !vw.showThreaded
+    ) {
       vw.dbView.__smartDateCreated = true;
       vw.beginViewUpdate();
       vw.showGroupedBySort = true;
