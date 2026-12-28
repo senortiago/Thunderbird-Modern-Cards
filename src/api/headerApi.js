@@ -1891,7 +1891,14 @@ function installSummaryItemClick(doc) {
   list.__modernItemClickInstalled = true;
 
   const style = doc.createElement("style");
-  style.textContent = "#messageList > li { cursor: pointer; }";
+  style.textContent = `
+    #messageList > li { cursor: pointer; }
+    #messageList > li.modern-open {
+      background-color: color-mix(in srgb, SelectedItem 22%, transparent);
+      border-radius: 6px;
+    }
+    body.modern-thread-split #header-view-toolbox { display: none; }
+  `;
   doc.head?.appendChild(style);
 
   list.addEventListener("click", event => {
@@ -1933,12 +1940,134 @@ function installSummaryItemClickHook(window) {
   installSummaryItemClick(browser.contentDocument);
 }
 
+const THREAD_SPLIT_CLASS = "modern-thread-split";
+const VIEW_INDEX_NONE = 0xffffffff;
+
+/**
+ * Shows the summary of the open message's thread to the left of the message,
+ * so the list, the thread and the message are visible together. Runs after
+ * Thunderbird displays a single message. The selection stays on that one
+ * message, so the message toolbar, the keyboard and the context menu act on
+ * the message shown, as before. The summary's own Archive, Delete and star
+ * buttons act on the selection too, so they are hidden in this layout.
+ *
+ * @param {Window} window - The about:3pane content window.
+ * @param {Element} pane - The message-pane element.
+ */
+function showThreadBesideMessage(window, pane) {
+  const dbView = window.gDBView;
+  if (
+    !dbView ||
+    dbView.numSelected !== 1 ||
+    pane.classList.contains("collapsed-by-splitter")
+  ) {
+    return;
+  }
+  const hdr = dbView.hdrForFirstSelectedMessage;
+  const thread = hdr && dbView.getThreadContainingMsgHdr(hdr);
+  if (!thread || thread.numChildren < 2) {
+    return;
+  }
+  const messages = [];
+  for (let i = 0; i < thread.numChildren; i++) {
+    const child = thread.getChildHdrAt(i);
+    if (child) {
+      messages.push(child);
+    }
+  }
+
+  const browser = pane.multiMessageBrowser;
+  const summary = browser?.contentWindow?.gMessageSummary;
+  if (!summary) {
+    return;
+  }
+  summary.summarize("thread", messages, dbView, selected => {
+    pane.dispatchEvent(
+      new window.CustomEvent("request-messages-selection", {
+        bubbles: true,
+        detail: {
+          indices: selected
+            .map(m => dbView.findIndexOfMsgHdr(m, true))
+            .filter(i => i !== VIEW_INDEX_NONE),
+        },
+      })
+    );
+  });
+
+  const doc = browser.contentDocument;
+  doc.body?.classList.add(THREAD_SPLIT_CLASS);
+  for (const item of doc.querySelectorAll("#messageList > li")) {
+    item.classList.toggle("modern-open", item.dataset.messageId === hdr.messageId);
+  }
+  browser.hidden = false;
+  pane.classList.add(THREAD_SPLIT_CLASS);
+}
+
+/**
+ * Wraps the message pane's display methods once per 3-pane window: a single
+ * message from a multi-message thread gets the thread beside it, and every
+ * other display (a thread or multi-selection summary, a web page, nothing)
+ * goes back to the one-column pane.
+ *
+ * @param {Window} window - The about:3pane content window.
+ */
+function installThreadSidePanel(window) {
+  const doc = window.document;
+  const pane = doc.getElementById("messagePane");
+  if (!pane || pane.__modernThreadSidePanel || !pane.displayMessage) {
+    return;
+  }
+  pane.__modernThreadSidePanel = true;
+
+  const style = doc.createElement("style");
+  style.textContent = `
+    #messagePane.${THREAD_SPLIT_CLASS} { flex-direction: row; }
+    #messagePane.${THREAD_SPLIT_CLASS} > #multiMessageBrowser {
+      order: -1;
+      flex: 0 0 38%;
+      min-inline-size: 260px;
+      border-inline-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    }
+  `;
+  (doc.head || doc.documentElement).appendChild(style);
+
+  const leaveSplit = () => {
+    pane.classList.remove(THREAD_SPLIT_CLASS);
+    pane.multiMessageBrowser?.contentDocument?.body?.classList.remove(
+      THREAD_SPLIT_CLASS
+    );
+  };
+  for (const name of ["displayMessages", "displayWebPage", "clearAll"]) {
+    const original = pane[name].bind(pane);
+    pane[name] = (...args) => {
+      leaveSplit();
+      return original(...args);
+    };
+  }
+  const originalDisplayMessage = pane.displayMessage.bind(pane);
+  pane.displayMessage = (...args) => {
+    leaveSplit();
+    const result = originalDisplayMessage(...args);
+    if (args[0]) {
+      try {
+        showThreadBesideMessage(window, pane);
+      } catch (e) {
+        console.warn("Modern Cards: thread side panel failed:", e);
+      }
+    }
+    return result;
+  };
+}
+
 function installModernCardsEnhancements(window) {
   if (!window || !window.document) {
     return;
   }
   try {
     installSummaryItemClickHook(window);
+  } catch (_e) {}
+  try {
+    installThreadSidePanel(window);
   } catch (_e) {}
   try {
     const { ThreadPaneColumns } = ChromeUtils.importESModule(
