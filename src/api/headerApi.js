@@ -1942,8 +1942,8 @@ function installSummaryItemClickHook(window) {
 
 const THREAD_SPLIT_CLASS = "modern-thread-split";
 const VIEW_INDEX_NONE = 0xffffffff;
-const THREAD_PANEL_WIDTH = "420px";
-const LIST_MIN_WIDTH = "460px";
+const THREAD_PANEL_WIDTH = "480px";
+const LIST_SPLIT_MAX_WIDTH = "400px";
 
 /**
  * Shows the summary of the open message's thread to the left of the message,
@@ -2025,10 +2025,11 @@ function installThreadSidePanel(window) {
   pane.__modernThreadSidePanel = true;
 
   const style = doc.createElement("style");
-  // In the vertical layout the message column widens by the thread's width,
-  // up to its usual width plus the thread, taken from the message list,
-  // which keeps at least LIST_MIN_WIDTH. Leaving the split view drops the
-  // class, so the columns return to the widths the splitters hold.
+  // In the vertical layout Thunderbird pins the message list's width on the
+  // element (`width: Npx !important`) and gives the message column the rest.
+  // While the thread is open, max-inline-size caps the list at
+  // LIST_SPLIT_MAX_WIDTH, and the message column takes the freed width.
+  // Removing the class restores the pinned width.
   style.textContent = `
     #messagePane.${THREAD_SPLIT_CLASS} { flex-direction: row; }
     #messagePane.${THREAD_SPLIT_CLASS} > #multiMessageBrowser {
@@ -2038,14 +2039,10 @@ function installThreadSidePanel(window) {
     }
     #paneLayout.layout-vertical.${THREAD_SPLIT_CLASS} {
       grid-template-columns:
-        minmax(auto, var(--folderPaneSplitter-width))
-        min-content
-        minmax(auto, 1fr)
-        min-content
-        minmax(auto, min(
-          calc(var(--messagePaneSplitter-width) + ${THREAD_PANEL_WIDTH}),
-          calc(100vw - var(--folderPaneSplitter-width) - ${LIST_MIN_WIDTH})
-        ));
+        minmax(auto, var(--folderPaneSplitter-width)) min-content auto min-content 1fr;
+    }
+    #paneLayout.layout-vertical.${THREAD_SPLIT_CLASS} #threadPane {
+      max-inline-size: ${LIST_SPLIT_MAX_WIDTH};
     }
   `;
   (doc.head || doc.documentElement).appendChild(style);
