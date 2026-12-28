@@ -1653,46 +1653,107 @@ function getSmartDateGroupKey(msgHdr) {
   }
 }
 
-function cleanEmailBodyToSnippet(raw) {
-  if (!raw || typeof raw !== "string") {
+const SNIPPET_MAX_LENGTH = 260;
+const SNIPPET_READ_BYTES = 65536;
+const SNIPPET_CACHE_PROPERTY = "previewCleanV2";
+
+/**
+ * Turn message text into a one-line preview: no link addresses, image
+ * placeholders, table or rule leftovers, or invisible padding characters.
+ *
+ * @param {string} text - Plain text of the message body.
+ * @returns {string} The preview, at most SNIPPET_MAX_LENGTH characters.
+ */
+function tidySnippetText(text) {
+  if (!text || typeof text !== "string") {
     return "";
   }
-  let text = raw;
-  text = text
-    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, " ")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style\b[^>]*>[\s\S]*/gi, " ")
-    .replace(/<script\b[^>]*>[\s\S]*/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<!DOCTYPE[^>]*>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/<[^>]*$/g, " ");
-  text = text
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&zwnj;|&zwj;|&shy;/gi, "")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&apos;|&#39;/gi, "'")
-    .replace(/&#(\d+);/g, (_m, dec) => {
-      const code = parseInt(dec, 10);
-      return code > 31 && code < 0x10ffff ? String.fromCodePoint(code) : " ";
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
-      const code = parseInt(hex, 16);
-      return code > 31 && code < 0x10ffff ? String.fromCodePoint(code) : " ";
-    });
-  text = text.replace(
-    /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u034F\u115F\u1160\u17B4\u17B5\u3164\uFFA0]+/g,
-    " "
+  return text
+    .replace(/\(\s*(?:https?:\/\/|mailto:)[^\s)]*\s*\)/gi, " ")
+    .replace(/<(?:https?:\/\/|mailto:)[^>\s]*>/gi, " ")
+    .replace(/\[(?:https?:\/\/|mailto:)[^\]\s]*\]/gi, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\[image:[^\]]*\]/gi, " ")
+    .replace(/(?:\|\s*){2,}/g, " ")
+    .replace(/[-_=*~#]{3,}/g, " ")
+    .replace(
+      /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u034F\u115F\u1160\u17B4\u17B5\u3164\uFFA0]+/g,
+      " "
+    )
+    .replace(/\s+/g, " ")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .trim()
+    .slice(0, SNIPPET_MAX_LENGTH)
+    .trim();
+}
+
+/**
+ * Read the start of a stored message and return the plain text of its body.
+ * The HTML part wins over the plain-text part, because senders often fill the
+ * plain-text part with link addresses and table leftovers. Each part is
+ * decoded with its own charset.
+ *
+ * @param {nsIInputStream} stream - Stream positioned at the message start.
+ * @returns {string} Body text, or "" when there is no text part.
+ */
+function readMessageBodyText(stream) {
+  const binary = Cc["@mozilla.org/binaryinputstream;1"].createInstance(
+    Ci.nsIBinaryInputStream
   );
-  text = text.replace(/\s+/g, " ").trim();
-  if (text.length > 260) {
-    text = text.slice(0, 260).trim();
+  binary.setInputStream(stream);
+  let raw = "";
+  while (raw.length < SNIPPET_READ_BYTES) {
+    const available = binary.available();
+    if (!available) {
+      break;
+    }
+    raw += binary.readBytes(Math.min(available, SNIPPET_READ_BYTES - raw.length));
   }
-  return text;
+
+  const { MimeParser } = ChromeUtils.importESModule(
+    "resource:///modules/mimeParser.sys.mjs"
+  );
+  const bodies = { html: "", plain: "" };
+  const partTypes = new Map();
+  MimeParser.parseSync(
+    raw,
+    {
+      startPart(partNum, headers) {
+        const type = headers.contentType;
+        const disposition = (headers.get("content-disposition") || "").toString();
+        if (type?.mediatype === "text" && !/^\s*attachment/i.test(disposition)) {
+          partTypes.set(partNum, type.subtype);
+        }
+      },
+      deliverPartData(partNum, data) {
+        const subtype = partTypes.get(partNum);
+        if (subtype === "html") {
+          bodies.html += data;
+        } else if (subtype === "plain") {
+          bodies.plain += data;
+        }
+      },
+    },
+    { bodyformat: "decode", strformat: "unicode" }
+  );
+
+  if (bodies.html) {
+    const parserUtils = Cc["@mozilla.org/parserutils;1"].getService(
+      Ci.nsIParserUtils
+    );
+    const text = parserUtils.convertToPlainText(
+      bodies.html,
+      Ci.nsIDocumentEncoder.OutputLFLineBreak |
+        Ci.nsIDocumentEncoder.OutputNoScriptContent |
+        Ci.nsIDocumentEncoder.OutputNoFramesContent |
+        Ci.nsIDocumentEncoder.OutputBodyOnly,
+      0
+    );
+    if (text.trim()) {
+      return text;
+    }
+  }
+  return bodies.plain;
 }
 
 function getMessagePreviewSnippet(window, hdr) {
@@ -1712,7 +1773,7 @@ function getMessagePreviewSnippet(window, hdr) {
   }
   let snippet = "";
   try {
-    const saved = hdr.getStringProperty("previewCleanV1");
+    const saved = hdr.getStringProperty(SNIPPET_CACHE_PROPERTY);
     if (saved) {
       cache.set(key, saved);
       return saved;
@@ -1726,17 +1787,7 @@ function getMessagePreviewSnippet(window, hdr) {
       const stream = folder.getMsgInputStream(hdr, reusable);
       if (stream) {
         try {
-          const contentType = {};
-          const raw = folder.getMsgTextFromStream(
-            stream,
-            hdr.charset || "UTF-8",
-            65536,
-            32768,
-            true,
-            false,
-            contentType
-          );
-          snippet = cleanEmailBodyToSnippet(raw);
+          snippet = tidySnippetText(readMessageBodyText(stream));
         } finally {
           if (!reusable.value) {
             try {
@@ -1750,17 +1801,14 @@ function getMessagePreviewSnippet(window, hdr) {
 
   if (!snippet) {
     try {
-      const fallback = hdr.getStringProperty("preview");
-      if (fallback) {
-        snippet = cleanEmailBodyToSnippet(fallback);
-      }
+      snippet = tidySnippetText(hdr.getStringProperty("preview"));
     } catch (_e) {}
   }
 
   cache.set(key, snippet);
   if (snippet) {
     try {
-      hdr.setStringProperty("previewCleanV1", snippet);
+      hdr.setStringProperty(SNIPPET_CACHE_PROPERTY, snippet);
     } catch (_e) {}
   }
   return snippet;
