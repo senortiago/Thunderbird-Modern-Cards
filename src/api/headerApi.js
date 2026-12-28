@@ -1996,9 +1996,11 @@ function showThreadBesideMessage(window, pane) {
 
   const doc = browser.contentDocument;
   doc.body?.classList.add(THREAD_SPLIT_CLASS);
-  for (const item of doc.querySelectorAll("#messageList > li")) {
-    item.classList.toggle("modern-open", item.dataset.messageId === hdr.messageId);
-  }
+  // By folder and key, not Message-ID: a copy of the message in another
+  // folder has the same Message-ID and would be highlighted too.
+  summary._msgNodes?.[hdr.messageKey + hdr.folder.URI]?.classList.add(
+    "modern-open"
+  );
   browser.hidden = false;
   pane.classList.add(THREAD_SPLIT_CLASS);
 }
