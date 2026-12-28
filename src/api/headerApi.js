@@ -1942,6 +1942,8 @@ function installSummaryItemClickHook(window) {
 
 const THREAD_SPLIT_CLASS = "modern-thread-split";
 const VIEW_INDEX_NONE = 0xffffffff;
+const THREAD_PANEL_WIDTH = "420px";
+const LIST_MIN_WIDTH = "460px";
 
 /**
  * Shows the summary of the open message's thread to the left of the message,
@@ -2003,6 +2005,7 @@ function showThreadBesideMessage(window, pane) {
   );
   browser.hidden = false;
   pane.classList.add(THREAD_SPLIT_CLASS);
+  window.document.body?.classList.add(THREAD_SPLIT_CLASS);
 }
 
 /**
@@ -2022,19 +2025,34 @@ function installThreadSidePanel(window) {
   pane.__modernThreadSidePanel = true;
 
   const style = doc.createElement("style");
+  // In the vertical layout the message column widens by the thread's width,
+  // up to its usual width plus the thread, taken from the message list,
+  // which keeps at least LIST_MIN_WIDTH. Leaving the split view drops the
+  // class, so the columns return to the widths the splitters hold.
   style.textContent = `
     #messagePane.${THREAD_SPLIT_CLASS} { flex-direction: row; }
     #messagePane.${THREAD_SPLIT_CLASS} > #multiMessageBrowser {
       order: -1;
-      flex: 0 0 38%;
-      min-inline-size: 260px;
+      flex: 0 0 min(${THREAD_PANEL_WIDTH}, 45%);
       border-inline-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    }
+    #paneLayout.layout-vertical.${THREAD_SPLIT_CLASS} {
+      grid-template-columns:
+        minmax(auto, var(--folderPaneSplitter-width))
+        min-content
+        minmax(auto, 1fr)
+        min-content
+        minmax(auto, min(
+          calc(var(--messagePaneSplitter-width) + ${THREAD_PANEL_WIDTH}),
+          calc(100vw - var(--folderPaneSplitter-width) - ${LIST_MIN_WIDTH})
+        ));
     }
   `;
   (doc.head || doc.documentElement).appendChild(style);
 
   const leaveSplit = () => {
     pane.classList.remove(THREAD_SPLIT_CLASS);
+    doc.body?.classList.remove(THREAD_SPLIT_CLASS);
     pane.multiMessageBrowser?.contentDocument?.body?.classList.remove(
       THREAD_SPLIT_CLASS
     );
