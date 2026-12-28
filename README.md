@@ -22,7 +22,7 @@ A permanent, update-proof customization and extension for **Mozilla Thunderbird 
      - `Two Weeks Ago`
      - `Older`
 4. **1-Line Message Body Preview Beneath Subject**
-   - Extracts clean plain-text snippets from message bodies (stripping HTML, CSS, and invisible tracking characters) and renders a 1-line preview directly beneath the Subject line.
+   - Extracts a clean plain-text snippet from each message body and renders a 1-line preview directly beneath the Subject line. The HTML part is preferred and converted with Thunderbird's own HTML-to-text converter; each part is decoded with its own charset; link addresses, image placeholders, table leftovers and invisible padding characters are removed.
 5. **Auto Profile Pictures in Message List & Reading Pane**
    - Displays circular sender avatars (BIMI, Gravatar, DuckDuckGo company logos, Libravatar, IconHorse, Address Book photos) with an instant, zero-flicker colored initials fallback.
    - **Update-Proof**: Configured with `"strict_max_version": "*"`, `applyBackgroundUpdates: 0`, and `extensions.strictCompatibility = false` so Thunderbird updates never disable or overwrite it.
