@@ -1874,10 +1874,72 @@ function decorateSingleCardRow(window, row) {
   }
 }
 
+/**
+ * Makes each whole message in the thread summary clickable. Thunderbird only
+ * listens on the item's `.link` (the sender in a thread, the subject in a
+ * multi-selection), so a click elsewhere on the item is passed to that link,
+ * which selects the message as Thunderbird does. Clicks on other controls and
+ * clicks that end a text selection are left alone.
+ *
+ * @param {Document} doc - The multimessageview.xhtml document.
+ */
+function installSummaryItemClick(doc) {
+  const list = doc?.getElementById?.("messageList");
+  if (!list || list.__modernItemClickInstalled) {
+    return;
+  }
+  list.__modernItemClickInstalled = true;
+
+  const style = doc.createElement("style");
+  style.textContent = "#messageList > li { cursor: pointer; }";
+  doc.head?.appendChild(style);
+
+  list.addEventListener("click", event => {
+    if (event.button !== 0 || !doc.getSelection()?.isCollapsed) {
+      return;
+    }
+    const target = event.target;
+    if (target.closest?.(".link, a, button, input")) {
+      return;
+    }
+    const item = target.closest?.("#messageList > li");
+    item?.querySelector(".link")?.click();
+  });
+}
+
+/**
+ * Installs installSummaryItemClick on the 3-pane's summary browser now and
+ * on every later load of it.
+ *
+ * @param {Window} window - The about:3pane content window.
+ */
+function installSummaryItemClickHook(window) {
+  const browser = window.multiMessageBrowser;
+  if (!browser) {
+    return;
+  }
+  if (!browser.__modernItemClickHooked) {
+    browser.__modernItemClickHooked = true;
+    browser.addEventListener(
+      "load",
+      () => {
+        try {
+          installSummaryItemClick(browser.contentDocument);
+        } catch (_e) {}
+      },
+      true
+    );
+  }
+  installSummaryItemClick(browser.contentDocument);
+}
+
 function installModernCardsEnhancements(window) {
   if (!window || !window.document) {
     return;
   }
+  try {
+    installSummaryItemClickHook(window);
+  } catch (_e) {}
   try {
     const { ThreadPaneColumns } = ChromeUtils.importESModule(
       "chrome://messenger/content/ThreadPaneColumns.mjs"
