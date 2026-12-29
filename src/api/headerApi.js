@@ -1874,10 +1874,236 @@ function decorateSingleCardRow(window, row) {
   }
 }
 
+/**
+ * Makes each whole message in the thread summary clickable. Thunderbird only
+ * listens on the item's `.link` (the sender in a thread, the subject in a
+ * multi-selection), so a click elsewhere on the item is passed to that link,
+ * which selects the message as Thunderbird does. Clicks on other controls and
+ * clicks that end a text selection are left alone.
+ *
+ * @param {Document} doc - The multimessageview.xhtml document.
+ */
+function installSummaryItemClick(doc) {
+  const list = doc?.getElementById?.("messageList");
+  if (!list || list.__modernItemClickInstalled) {
+    return;
+  }
+  list.__modernItemClickInstalled = true;
+
+  const style = doc.createElement("style");
+  style.textContent = `
+    #messageList > li { cursor: pointer; }
+    #messageList > li.modern-open {
+      background-color: color-mix(in srgb, SelectedItem 22%, transparent);
+      border-radius: 6px;
+    }
+    body.modern-thread-split #header-view-toolbox { display: none; }
+  `;
+  doc.head?.appendChild(style);
+
+  list.addEventListener("click", event => {
+    if (event.button !== 0 || !doc.getSelection()?.isCollapsed) {
+      return;
+    }
+    const target = event.target;
+    if (target.closest?.(".link, a, button, input")) {
+      return;
+    }
+    const item = target.closest?.("#messageList > li");
+    item?.querySelector(".link")?.click();
+  });
+}
+
+/**
+ * Installs installSummaryItemClick on the 3-pane's summary browser now and
+ * on every later load of it.
+ *
+ * @param {Window} window - The about:3pane content window.
+ */
+function installSummaryItemClickHook(window) {
+  const browser = window.multiMessageBrowser;
+  if (!browser) {
+    return;
+  }
+  if (!browser.__modernItemClickHooked) {
+    browser.__modernItemClickHooked = true;
+    browser.addEventListener(
+      "load",
+      () => {
+        try {
+          installSummaryItemClick(browser.contentDocument);
+        } catch (_e) {}
+      },
+      true
+    );
+  }
+  installSummaryItemClick(browser.contentDocument);
+}
+
+const THREAD_SPLIT_CLASS = "modern-thread-split";
+const VIEW_INDEX_NONE = 0xffffffff;
+const THREAD_PANEL_WIDTH = "480px";
+const LIST_SPLIT_MAX_WIDTH = "400px";
+
+/**
+ * Shows the summary of the open message's thread to the left of the message,
+ * so the list, the thread and the message are visible together. Runs after
+ * Thunderbird displays a single message. The list selection stays on that
+ * message, so the message toolbar, the keyboard and the context menu act on
+ * the message shown, as before. The summary's own Archive, Delete and star
+ * buttons act on the selection too, so they are hidden in this layout.
+ *
+ * @param {Window} window - The about:3pane content window.
+ * @param {Element} pane - The message-pane element.
+ * @param {nsIMsgDBHdr} hdr - The message on display.
+ */
+function showThreadBesideMessage(window, pane, hdr) {
+  const dbView = window.gDBView;
+  if (
+    !dbView ||
+    dbView.numSelected > 1 ||
+    pane.classList.contains("collapsed-by-splitter")
+  ) {
+    return;
+  }
+  // In a view grouped by sort, the view's "thread" is the whole group (for
+  // example every message from Today), so ask the folder's database for the
+  // conversation instead. That conversation can hold messages the view does
+  // not show, such as read replies in an unread-only search.
+  const grouped = dbView.viewFlags & Ci.nsMsgViewFlagsType.kGroupBySort;
+  const thread = grouped
+    ? hdr.folder.msgDatabase?.getThreadContainingMsgHdr(hdr)
+    : dbView.getThreadContainingMsgHdr(hdr);
+  if (!thread || thread.numChildren < 2) {
+    return;
+  }
+  const messages = [];
+  for (let i = 0; i < thread.numChildren; i++) {
+    const child = thread.getChildHdrAt(i);
+    if (child) {
+      messages.push(child);
+    }
+  }
+
+  const browser = pane.multiMessageBrowser;
+  const summary = browser?.contentWindow?.gMessageSummary;
+  if (!summary) {
+    return;
+  }
+  summary.summarize("thread", messages, dbView, selected => {
+    const indices = selected.map(m => dbView.findIndexOfMsgHdr(m, true));
+    if (selected.length === 1 && indices[0] === VIEW_INDEX_NONE) {
+      // Not in the list, so it cannot be selected there. Clear the list
+      // selection without a select event, so nothing acts on another
+      // message, and display this one with the thread beside it.
+      window.threadTree.setSelectedIndices([], true);
+      pane.displayMessage(selected[0].folder.getUriForMsg(selected[0]));
+      return;
+    }
+    pane.dispatchEvent(
+      new window.CustomEvent("request-messages-selection", {
+        bubbles: true,
+        detail: { indices: indices.filter(i => i !== VIEW_INDEX_NONE) },
+      })
+    );
+  });
+
+  const doc = browser.contentDocument;
+  doc.body?.classList.add(THREAD_SPLIT_CLASS);
+  // By folder and key, not Message-ID: a copy of the message in another
+  // folder has the same Message-ID and would be highlighted too.
+  summary._msgNodes?.[hdr.messageKey + hdr.folder.URI]?.classList.add(
+    "modern-open"
+  );
+  browser.hidden = false;
+  pane.classList.add(THREAD_SPLIT_CLASS);
+  window.document.body?.classList.add(THREAD_SPLIT_CLASS);
+}
+
+/**
+ * Wraps the message pane's display methods once per 3-pane window: a single
+ * message from a multi-message thread gets the thread beside it, and every
+ * other display (a thread or multi-selection summary, a web page, nothing)
+ * goes back to the one-column pane.
+ *
+ * @param {Window} window - The about:3pane content window.
+ */
+function installThreadSidePanel(window) {
+  const doc = window.document;
+  const pane = doc.getElementById("messagePane");
+  if (!pane || pane.__modernThreadSidePanel || !pane.displayMessage) {
+    return;
+  }
+  pane.__modernThreadSidePanel = true;
+
+  const style = doc.createElement("style");
+  // In the vertical layout Thunderbird pins the message list's width on the
+  // element (`width: Npx !important`) and gives the message column the rest.
+  // While the thread is open, max-inline-size caps the list at
+  // LIST_SPLIT_MAX_WIDTH, and the message column takes the freed width.
+  // Removing the class restores the pinned width.
+  style.textContent = `
+    #messagePane.${THREAD_SPLIT_CLASS} { flex-direction: row; }
+    #messagePane.${THREAD_SPLIT_CLASS} > #multiMessageBrowser {
+      order: -1;
+      flex: 0 0 min(${THREAD_PANEL_WIDTH}, 45%);
+      border-inline-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    }
+    #paneLayout.layout-vertical.${THREAD_SPLIT_CLASS} {
+      grid-template-columns:
+        minmax(auto, var(--folderPaneSplitter-width)) min-content auto min-content 1fr;
+    }
+    #paneLayout.layout-vertical.${THREAD_SPLIT_CLASS} #threadPane {
+      max-inline-size: ${LIST_SPLIT_MAX_WIDTH};
+    }
+  `;
+  (doc.head || doc.documentElement).appendChild(style);
+
+  const leaveSplit = () => {
+    pane.classList.remove(THREAD_SPLIT_CLASS);
+    doc.body?.classList.remove(THREAD_SPLIT_CLASS);
+    pane.multiMessageBrowser?.contentDocument?.body?.classList.remove(
+      THREAD_SPLIT_CLASS
+    );
+  };
+  for (const name of ["displayMessages", "displayWebPage", "clearAll"]) {
+    const original = pane[name].bind(pane);
+    pane[name] = (...args) => {
+      leaveSplit();
+      return original(...args);
+    };
+  }
+  const originalDisplayMessage = pane.displayMessage.bind(pane);
+  pane.displayMessage = (...args) => {
+    leaveSplit();
+    const result = originalDisplayMessage(...args);
+    if (args[0]) {
+      try {
+        const { MailServices } = ChromeUtils.importESModule(
+          "resource:///modules/MailServices.sys.mjs"
+        );
+        const hdr = MailServices.messageServiceFromURI(
+          args[0]
+        ).messageURIToMsgHdr(args[0]);
+        showThreadBesideMessage(window, pane, hdr);
+      } catch (e) {
+        console.warn("Modern Cards: thread side panel failed:", e);
+      }
+    }
+    return result;
+  };
+}
+
 function installModernCardsEnhancements(window) {
   if (!window || !window.document) {
     return;
   }
+  try {
+    installSummaryItemClickHook(window);
+  } catch (_e) {}
+  try {
+    installThreadSidePanel(window);
+  } catch (_e) {}
   try {
     const { ThreadPaneColumns } = ChromeUtils.importESModule(
       "chrome://messenger/content/ThreadPaneColumns.mjs"
