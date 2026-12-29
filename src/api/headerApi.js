@@ -1005,6 +1005,34 @@ function installCss(window) {
   padding-inline-start: 0 !important;
 }
 
+/* Folder label in views that span several folders (Unread, Unified Folders,
+   saved searches): Inbox blue, Junk red, any other folder grey. */
+#threadTree[rows="thread-card"] .card-layout .modern-folder-label {
+  /* Shrinks well before the sender name does, down to a few letters. */
+  flex: 0 10 auto !important;
+  min-inline-size: 3ch !important;
+  max-inline-size: 40% !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  margin-inline: 4px 6px !important;
+  padding: 0 7px !important;
+  border: 1px solid currentColor !important;
+  border-radius: 999px !important;
+  font-size: calc(0.78rem + 1px) !important;
+  font-weight: 600 !important;
+  line-height: 1.45 !important;
+  --folder-label-color: light-dark(#52525b, #a1a1aa);
+  color: var(--folder-label-color) !important;
+  background-color: color-mix(in srgb, var(--folder-label-color) 14%, transparent) !important;
+}
+#threadTree[rows="thread-card"] .card-layout .modern-folder-label[data-kind="inbox"] {
+  --folder-label-color: light-dark(#2563eb, #60a5fa);
+}
+#threadTree[rows="thread-card"] .card-layout .modern-folder-label[data-kind="junk"] {
+  --folder-label-color: light-dark(#dc2626, #f87171);
+}
+
 #threadTree[rows="thread-card"] .card-layout:not([data-properties~="dummy"]) .date {
   font-size: calc(0.86rem + 1px) !important;
   color: light-dark(#71717a, #a1a1aa) !important;
@@ -1814,6 +1842,94 @@ function computeInstantFallbackInitials(hdr) {
   };
 }
 
+/**
+ * Short label and colour kind for the folder a message is in, for views
+ * that span several folders. A folder of another account gets that
+ * account's short name first ("Gmail Inbox"). A folder inside a shared or
+ * other user's mailbox gets the mailbox owner's local part ("spam@ Junk"),
+ * and that mailbox's own root reads as its Inbox.
+ *
+ * @param {nsIMsgFolder} folder - The message's folder.
+ * @returns {{text: string, kind: string}}
+ */
+function folderLabelFor(folder) {
+  const { MailServices } = ChromeUtils.importESModule(
+    "resource:///modules/MailServices.sys.mjs"
+  );
+  const flags = Ci.nsMsgFolderFlags;
+  const isJunkName = name => /^(junk|spam)$/i.test(name);
+  const localPart = name => name.slice(0, name.indexOf("@") + 1);
+
+  let owner = "";
+  let name = folder.localizedName;
+  if (name.includes("@")) {
+    owner = localPart(name);
+    name = "Inbox";
+  } else {
+    for (let f = folder.parent; f && !f.isServer; f = f.parent) {
+      if (f.localizedName.includes("@")) {
+        owner = localPart(f.localizedName);
+        break;
+      }
+    }
+  }
+
+  let account = "";
+  const defaultServer = MailServices.accounts.defaultAccount?.incomingServer;
+  if (!owner && defaultServer && folder.server !== defaultServer) {
+    const accountName = folder.server.prettyName || "";
+    const domain = accountName.includes("@")
+      ? accountName.split("@").pop()
+      : accountName;
+    const first = domain.split(".")[0] || accountName;
+    account = first.charAt(0).toUpperCase() + first.slice(1);
+  }
+
+  let kind = "other";
+  if (folder.getFlag(flags.Junk) || isJunkName(name)) {
+    kind = "junk";
+  } else if (!owner && folder.getFlag(flags.Inbox)) {
+    kind = "inbox";
+  }
+  const prefix = owner || account;
+  return { text: prefix ? `${prefix} ${name}` : name, kind };
+}
+
+/**
+ * Adds, updates or removes the folder label on a card row. Rows are reused
+ * as the list scrolls, so every call sets the label from scratch.
+ *
+ * @param {Window} window - The about:3pane content window.
+ * @param {Element} row - The card row.
+ * @param {nsIMsgDBHdr} hdr - The message the row shows.
+ */
+function decorateFolderLabel(window, row, hdr) {
+  const header = row.querySelector(".thread-card-row");
+  if (!header) {
+    return;
+  }
+  let label = header.querySelector(".modern-folder-label");
+  if (!window.gViewWrapper?.isMultiFolder || !hdr.folder) {
+    label?.remove();
+    return;
+  }
+  const { text, kind } = folderLabelFor(hdr.folder);
+  if (!label) {
+    label = window.document.createElement("span");
+    label.className = "modern-folder-label";
+    header.insertBefore(label, header.querySelector(".date"));
+  }
+  if (label.textContent !== text) {
+    label.textContent = text;
+    const path = [];
+    for (let f = hdr.folder; f; f = f.parent) {
+      path.unshift(f.localizedName);
+    }
+    label.title = path.join(" / ");
+  }
+  label.dataset.kind = kind;
+}
+
 function decorateSingleCardRow(window, row) {
   if (!row || !row.classList?.contains("card-layout")) {
     return;
@@ -1855,6 +1971,11 @@ function decorateSingleCardRow(window, row) {
     try {
       const hdr = view.getMsgHdrAt(index);
       if (hdr) {
+        try {
+          decorateFolderLabel(window, row, hdr);
+        } catch (e) {
+          console.warn("Modern Cards: folder label failed:", e);
+        }
         const snippet = getMessagePreviewSnippet(window, hdr);
         if (previewEl.textContent !== snippet) {
           previewEl.textContent = snippet;
