@@ -1948,33 +1948,32 @@ const LIST_SPLIT_MAX_WIDTH = "400px";
 /**
  * Shows the summary of the open message's thread to the left of the message,
  * so the list, the thread and the message are visible together. Runs after
- * Thunderbird displays a single message. The selection stays on that one
+ * Thunderbird displays a single message. The list selection stays on that
  * message, so the message toolbar, the keyboard and the context menu act on
  * the message shown, as before. The summary's own Archive, Delete and star
  * buttons act on the selection too, so they are hidden in this layout.
  *
  * @param {Window} window - The about:3pane content window.
  * @param {Element} pane - The message-pane element.
+ * @param {nsIMsgDBHdr} hdr - The message on display.
  */
-function showThreadBesideMessage(window, pane) {
+function showThreadBesideMessage(window, pane, hdr) {
   const dbView = window.gDBView;
   if (
     !dbView ||
-    dbView.numSelected !== 1 ||
+    dbView.numSelected > 1 ||
     pane.classList.contains("collapsed-by-splitter")
   ) {
     return;
   }
-  const hdr = dbView.hdrForFirstSelectedMessage;
   // In a view grouped by sort, the view's "thread" is the whole group (for
   // example every message from Today), so ask the folder's database for the
-  // conversation instead.
+  // conversation instead. That conversation can hold messages the view does
+  // not show, such as read replies in an unread-only search.
   const grouped = dbView.viewFlags & Ci.nsMsgViewFlagsType.kGroupBySort;
-  const thread =
-    hdr &&
-    (grouped
-      ? hdr.folder.msgDatabase?.getThreadContainingMsgHdr(hdr)
-      : dbView.getThreadContainingMsgHdr(hdr));
+  const thread = grouped
+    ? hdr.folder.msgDatabase?.getThreadContainingMsgHdr(hdr)
+    : dbView.getThreadContainingMsgHdr(hdr);
   if (!thread || thread.numChildren < 2) {
     return;
   }
@@ -1992,14 +1991,19 @@ function showThreadBesideMessage(window, pane) {
     return;
   }
   summary.summarize("thread", messages, dbView, selected => {
+    const indices = selected.map(m => dbView.findIndexOfMsgHdr(m, true));
+    if (selected.length === 1 && indices[0] === VIEW_INDEX_NONE) {
+      // Not in the list, so it cannot be selected there. Clear the list
+      // selection without a select event, so nothing acts on another
+      // message, and display this one with the thread beside it.
+      window.threadTree.setSelectedIndices([], true);
+      pane.displayMessage(selected[0].folder.getUriForMsg(selected[0]));
+      return;
+    }
     pane.dispatchEvent(
       new window.CustomEvent("request-messages-selection", {
         bubbles: true,
-        detail: {
-          indices: selected
-            .map(m => dbView.findIndexOfMsgHdr(m, true))
-            .filter(i => i !== VIEW_INDEX_NONE),
-        },
+        detail: { indices: indices.filter(i => i !== VIEW_INDEX_NONE) },
       })
     );
   });
@@ -2075,7 +2079,13 @@ function installThreadSidePanel(window) {
     const result = originalDisplayMessage(...args);
     if (args[0]) {
       try {
-        showThreadBesideMessage(window, pane);
+        const { MailServices } = ChromeUtils.importESModule(
+          "resource:///modules/MailServices.sys.mjs"
+        );
+        const hdr = MailServices.messageServiceFromURI(
+          args[0]
+        ).messageURIToMsgHdr(args[0]);
+        showThreadBesideMessage(window, pane, hdr);
       } catch (e) {
         console.warn("Modern Cards: thread side panel failed:", e);
       }
