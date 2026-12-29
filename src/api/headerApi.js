@@ -1966,7 +1966,15 @@ function showThreadBesideMessage(window, pane) {
     return;
   }
   const hdr = dbView.hdrForFirstSelectedMessage;
-  const thread = hdr && dbView.getThreadContainingMsgHdr(hdr);
+  // In a view grouped by sort, the view's "thread" is the whole group (for
+  // example every message from Today), so ask the folder's database for the
+  // conversation instead.
+  const grouped = dbView.viewFlags & Ci.nsMsgViewFlagsType.kGroupBySort;
+  const thread =
+    hdr &&
+    (grouped
+      ? hdr.folder.msgDatabase?.getThreadContainingMsgHdr(hdr)
+      : dbView.getThreadContainingMsgHdr(hdr));
   if (!thread || thread.numChildren < 2) {
     return;
   }
