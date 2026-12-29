@@ -1008,9 +1008,10 @@ function installCss(window) {
 /* Folder label in views that span several folders (Unread, Unified Folders,
    saved searches): Inbox blue, Junk red, any other folder grey. */
 #threadTree[rows="thread-card"] .card-layout .modern-folder-label {
-  flex: 0 1 auto !important;
-  min-inline-size: 0 !important;
-  max-inline-size: 45% !important;
+  /* Shrinks well before the sender name does, down to a few letters. */
+  flex: 0 10 auto !important;
+  min-inline-size: 3ch !important;
+  max-inline-size: 40% !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
   white-space: nowrap !important;
